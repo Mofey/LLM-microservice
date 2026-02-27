@@ -1,5 +1,6 @@
 import os
 import json
+import re
 from typing import List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException
@@ -55,6 +56,59 @@ def fallback_reply(message: str) -> str:
         return "I can share portfolio project details by category: AI/ML, data analysis, and full-stack."
     return "Thanks for your message. I am currently in fallback mode, but I can still help with portfolio questions."
 
+def normalize_text(value: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", value.lower())).strip()
+
+def token_set(value: str) -> set[str]:
+    normalized = normalize_text(value)
+    return set([token for token in normalized.split(" ") if token])
+
+def similarity_score(a: str, b: str) -> float:
+    a_norm = normalize_text(a)
+    b_norm = normalize_text(b)
+    if not a_norm or not b_norm:
+        return 0.0
+    if a_norm == b_norm:
+        return 1.0
+
+    a_tokens = token_set(a_norm)
+    b_tokens = token_set(b_norm)
+    intersection = len(a_tokens.intersection(b_tokens))
+    union = len(a_tokens.union(b_tokens))
+    jaccard = (intersection / union) if union else 0.0
+    if a_norm in b_norm or b_norm in a_norm:
+        return max(jaccard, 0.88)
+    return jaccard
+
+def parse_knowledge_from_history(history: List[ChatMessage]) -> list[tuple[str, str]]:
+    items: list[tuple[str, str]] = []
+    pattern = re.compile(r"Q:\s*(.*?)\nA:\s*(.*?)(?=\nQ:|\Z)", re.S)
+
+    for msg in history:
+        if msg.role != "system":
+            continue
+        if "Q:" not in msg.content or "A:" not in msg.content:
+            continue
+        for match in pattern.finditer(msg.content):
+            question = match.group(1).strip()
+            answer = match.group(2).strip()
+            if question and answer:
+                items.append((question, answer))
+    return items
+
+def fallback_from_context(message: str, history: List[ChatMessage]) -> str:
+    knowledge = parse_knowledge_from_history(history)
+    if knowledge:
+        scored = []
+        for question, answer in knowledge:
+            score = max(similarity_score(message, question), similarity_score(message, answer))
+            scored.append((score, answer))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        if scored[0][0] >= 0.28:
+            return scored[0][1]
+
+    return fallback_reply(message)
+
 
 @app.get("/health")
 def health() -> dict:
@@ -67,7 +121,7 @@ def chat(payload: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=400, detail="message is required")
 
     if client is None:
-        return ChatResponse(reply=fallback_reply(payload.message), model="fallback")
+        return ChatResponse(reply=fallback_from_context(payload.message, payload.history), model="fallback")
 
     try:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -98,7 +152,7 @@ def chat_stream(payload: ChatRequest):
 
     def generator():
         if client is None:
-            reply = fallback_reply(payload.message)
+            reply = fallback_from_context(payload.message, payload.history)
             yield sse_event({"type": "delta", "delta": reply})
             yield sse_event({"type": "done", "model": "fallback"})
             return

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: mohfey-chatbot-microservice
+    env: python
+    rootDir: microservice
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: SYSTEM_PROMPT
+        sync: false
